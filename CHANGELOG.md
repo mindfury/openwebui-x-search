@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.1.0
+
+Refresh for the Grok API and Open WebUI as of December 2026.
+
+- `to_date` is inclusive for callers and exclusive on the wire. xAI now documents
+  the range as starting at 00:00 UTC on `from_date` and stopping before `to_date`,
+  so a same-day window sent unchanged was empty and every other window dropped its
+  last day. The tool still reports the dates that were asked for.
+- Default `MODEL` is `grok-4.7`. `grok-4.5` remains available and can be set on
+  the valve. A value already saved in the gear icon is unchanged by this update.
+- Default `BASE_URL` is `https://api.grok.com/v1`. `https://api.x.ai/v1` still
+  works.
+- `MAX_TURNS` caps how many search rounds the agent may run. `0` leaves the cap
+  to the API.
+- Search queries are read from the current `custom_tool_call` response shape as
+  well as the earlier `x_search_call` shape.
+- Results include posts and profiles fetched when the API reports those counts.
+- The `EXTRA_TOOL_PARAMS` example no longer uses `max_search_results`, which
+  belongs to the retired Live Search API.
+
 ## 1.0.1
 
 Fixes found in a review of 1.0.0.

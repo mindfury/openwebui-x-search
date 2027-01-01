@@ -51,12 +51,12 @@ class TestRequest:
         arun(tool.search_x("what are people saying about xAI"))
 
         request = xai.requests[-1]
-        assert request["url"] == "https://api.x.ai/v1/responses"
+        assert request["url"] == "https://api.grok.com/v1/responses"
         assert request["headers"]["Authorization"] == "Bearer test-key"
         assert request["timeout"] == tool.valves.TIMEOUT_SECONDS
 
         body = request["body"]
-        assert body["model"] == "grok-4.5"
+        assert body["model"] == "grok-4.7"
         assert body["input"] == [
             {"role": "user", "content": "what are people saying about xAI"}
         ]
@@ -71,11 +71,17 @@ class TestRequest:
     def test_optional_body_fields_are_omitted_by_default(self, tool, xai):
         arun(tool.search_x("q"))
         assert "max_output_tokens" not in xai.body
+        assert "max_turns" not in xai.body
 
     def test_max_output_tokens_valve(self, tool, xai):
         tool.valves.MAX_OUTPUT_TOKENS = 1500
         arun(tool.search_x("q"))
         assert xai.body["max_output_tokens"] == 1500
+
+    def test_max_turns_valve(self, tool, xai):
+        tool.valves.MAX_TURNS = 2
+        arun(tool.search_x("q"))
+        assert xai.body["max_turns"] == 2
 
     def test_empty_instructions_are_omitted(self, tool, xai):
         tool.valves.INSTRUCTIONS = ""
@@ -94,9 +100,16 @@ class TestToolConfig:
         assert xai.tool_config["excluded_x_handles"] == ["spammer"]
 
     def test_explicit_date_range(self, tool, xai):
-        arun(tool.search_x("q", from_date="2026-01-01", to_date="2026-02-01"))
+        out = arun(tool.search_x("q", from_date="2026-01-01", to_date="2026-02-01"))
         assert xai.tool_config["from_date"] == "2026-01-01"
-        assert xai.tool_config["to_date"] == "2026-02-01"
+        # xAI's to_date is exclusive, so the inclusive last day is sent as the next day.
+        assert xai.tool_config["to_date"] == "2026-02-02"
+        assert "Scope: 2026-01-01 → 2026-02-01" in out
+
+    def test_a_single_day_range_covers_that_day(self, tool, xai):
+        arun(tool.search_x("q", from_date="2026-12-31", to_date="2026-12-31"))
+        assert xai.tool_config["from_date"] == "2026-12-31"
+        assert xai.tool_config["to_date"] == "2027-01-01"
 
     def test_media_understanding_is_off_by_default(self, tool, xai):
         arun(tool.search_x("q"))
@@ -111,21 +124,22 @@ class TestToolConfig:
         assert xai.tool_config["enable_video_understanding"] is True
 
     def test_extra_tool_params_are_merged(self, tool, xai):
-        tool.valves.EXTRA_TOOL_PARAMS = '{"max_search_results": 30}'
+        tool.valves.EXTRA_TOOL_PARAMS = '{"enable_image_understanding": true}'
         arun(tool.search_x("q"))
-        assert xai.tool_config["max_search_results"] == 30
+        assert xai.tool_config["enable_image_understanding"] is True
 
 
 class TestRecency:
     def test_days_sets_the_window(self, tool, xai):
         out = arun(tool.search_x("breaking news", days=3))
         assert xai.tool_config["from_date"] == (TODAY - timedelta(days=2)).isoformat()
-        assert xai.tool_config["to_date"] == TODAY.isoformat()
+        assert xai.tool_config["to_date"] == (TODAY + timedelta(days=1)).isoformat()
         assert "last 3 days" in out
 
     def test_days_of_one_is_today(self, tool, xai):
         out = arun(tool.search_x("q", days=1))
         assert xai.tool_config["from_date"] == TODAY.isoformat()
+        assert xai.tool_config["to_date"] == (TODAY + timedelta(days=1)).isoformat()
         assert "today" in out
 
     def test_days_zero_means_no_date_filter(self, tool, xai):
@@ -136,6 +150,7 @@ class TestRecency:
     def test_string_days_are_coerced(self, tool, xai):
         arun(tool.search_x("q", days="5"))
         assert xai.tool_config["from_date"] == (TODAY - timedelta(days=4)).isoformat()
+        assert xai.tool_config["to_date"] == (TODAY + timedelta(days=1)).isoformat()
 
     def test_nonsense_days_fall_back_to_no_filter(self, tool, xai):
         arun(tool.search_x("q", days="soon"))
@@ -144,11 +159,13 @@ class TestRecency:
     def test_days_is_capped_at_a_year(self, tool, xai):
         arun(tool.search_x("q", days=5000))
         assert xai.tool_config["from_date"] == (TODAY - timedelta(days=364)).isoformat()
+        assert xai.tool_config["to_date"] == (TODAY + timedelta(days=1)).isoformat()
 
     def test_explicit_dates_override_days(self, tool, xai):
-        arun(tool.search_x("q", days=30, from_date="2026-01-01", to_date="2026-01-05"))
+        out = arun(tool.search_x("q", days=30, from_date="2026-01-01", to_date="2026-01-05"))
         assert xai.tool_config["from_date"] == "2026-01-01"
-        assert xai.tool_config["to_date"] == "2026-01-05"
+        assert xai.tool_config["to_date"] == "2026-01-06"
+        assert "Scope: 2026-01-01 → 2026-01-05" in out
 
 
 class TestUserValves:
@@ -203,6 +220,18 @@ class TestResult:
         assert "People are positive." in out
         assert "Scope: 2026-07-01" in out
         assert "Queries run on X: xai reaction; grok launch" in out
+
+    def test_reports_fetch_counts_when_the_api_returns_them(self, tool, xai):
+        payload = message_payload(text="People are positive.")
+        payload["usage"] = {
+            "server_side_tool_usage_details": {
+                "x_posts_fetched": 19,
+                "x_users_fetched": 1,
+            }
+        }
+        xai.queue(payload=payload)
+        out = arun(tool.search_x("reaction"))
+        assert "Fetched: 19 posts and 1 profile" in out
 
     def test_cited_sources_reuse_the_models_numbering(self, tool, xai):
         """A '[2]' in the summary must point at entry [2] in the list."""

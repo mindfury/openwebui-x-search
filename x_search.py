@@ -3,7 +3,7 @@ title: X Search
 description: Give any model live access to X (Twitter). Not an API wrapper that fetches posts - a Grok agent researches your question on X and writes a cited answer. Needs an xAI API key; 20-60s and xAI credits per search.
 author: mindfury
 author_url: https://github.com/mindfury/openwebui-x-search
-version: 1.0.1
+version: 1.1.0
 license: MIT
 requirements: requests
 """
@@ -147,6 +147,19 @@ def _validate_date(value: str, label: str) -> tuple[str, Optional[str]]:
     return value, None
 
 
+def _exclusive_end_date(inclusive_to_date: str) -> str:
+    """Turn an inclusive last day into the exclusive `to_date` xAI documents.
+
+    The API keeps posts from 00:00 UTC on `from_date` up to, but not including,
+    `to_date`. Callers of this tool name the last day they want included, so the
+    wire value is the following calendar day.
+    """
+    if not inclusive_to_date:
+        return ""
+    day = datetime.strptime(inclusive_to_date, "%Y-%m-%d").date()
+    return (day + timedelta(days=1)).isoformat()
+
+
 def _iter_content_blocks(payload: dict) -> Any:
     """Yield every content block across every output item."""
     for item in payload.get("output") or []:
@@ -266,37 +279,97 @@ def _extract_citations(payload: dict) -> list[dict]:
     return results
 
 
+# Internal functions xAI documents for a server-side x_search call.
+_X_SEARCH_FUNCTIONS = frozenset(
+    {
+        "x_keyword_search",
+        "x_semantic_search",
+        "x_user_search",
+        "x_thread_fetch",
+    }
+)
+
+
+def _query_from_mapping(data: dict) -> Optional[str]:
+    for key in ("query", "q"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _query_from_payload(raw: Any) -> Optional[str]:
+    """Read a search query out of a string, a JSON string, or an object."""
+    if isinstance(raw, dict):
+        return _query_from_mapping(raw)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        # A broken JSON object is not a query. A plain string still is.
+        if text.startswith("{") or text.startswith("["):
+            return None
+        return text
+    if isinstance(parsed, dict):
+        return _query_from_mapping(parsed)
+    if isinstance(parsed, str) and parsed.strip():
+        return parsed.strip()
+    return None
+
+
 def _extract_searches(payload: dict) -> list[str]:
-    """Describe the searches the server-side tool actually ran, for status display."""
+    """Describe the searches the server-side tool actually ran, for status display.
+
+    Older responses used an `x_search_call` item. Current docs describe each
+    internal call as a `custom_tool_call` named after the function that ran.
+    """
     searches: list[str] = []
     for item in payload.get("output") or []:
         if not isinstance(item, dict):
             continue
         item_type = item.get("type") or ""
-        if "search" not in item_type or not item_type.endswith("_call"):
+        name = item.get("name") if isinstance(item.get("name"), str) else ""
+        legacy_call = "search" in item_type and str(item_type).endswith("_call")
+        named_call = name in _X_SEARCH_FUNCTIONS
+        if not legacy_call and not named_call:
             continue
 
         query = None
         action = item.get("action")
         if isinstance(action, dict):
-            query = action.get("query") or action.get("q")
-        elif isinstance(action, str):
-            query = action
+            query = _query_from_mapping(action)
+        elif isinstance(action, str) and action.strip():
+            query = action.strip()
+        if not query and isinstance(item.get("query"), str):
+            query = item["query"].strip() or None
         if not query:
-            query = item.get("query")
+            query = _query_from_payload(item.get("arguments"))
         if not query:
-            arguments = item.get("arguments")
-            if isinstance(arguments, str):
-                try:
-                    parsed = json.loads(arguments)
-                    if isinstance(parsed, dict):
-                        query = parsed.get("query") or parsed.get("q")
-                except json.JSONDecodeError:
-                    pass
+            query = _query_from_payload(item.get("input"))
+        if not query and named_call:
+            query = name
 
-        if isinstance(query, str) and query.strip() and query not in searches:
-            searches.append(query.strip())
+        if isinstance(query, str) and query and query not in searches:
+            searches.append(query)
     return searches
+
+
+def _fetch_counts(payload: dict) -> tuple[Optional[int], Optional[int]]:
+    """Posts and profiles fetched, when the response reports them."""
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return None, None
+    details = usage.get("server_side_tool_usage_details")
+    if not isinstance(details, dict):
+        return None, None
+
+    def count(key: str) -> Optional[int]:
+        value = details.get(key)
+        return value if isinstance(value, int) and value >= 0 else None
+
+    return count("x_posts_fetched"), count("x_users_fetched")
 
 
 def _error_detail(response: requests.Response) -> str:
@@ -429,7 +502,8 @@ async def _perform_search(
     if from_date:
         tool_config["from_date"] = from_date
     if to_date:
-        tool_config["to_date"] = to_date
+        # Callers name an inclusive last day; xAI's to_date is exclusive.
+        tool_config["to_date"] = _exclusive_end_date(to_date)
     if media:
         tool_config["enable_image_understanding"] = True
     if video:
@@ -453,6 +527,8 @@ async def _perform_search(
         body["instructions"] = valves.INSTRUCTIONS.strip()
     if valves.MAX_OUTPUT_TOKENS > 0:
         body["max_output_tokens"] = valves.MAX_OUTPUT_TOKENS
+    if valves.MAX_TURNS > 0:
+        body["max_turns"] = valves.MAX_TURNS
 
     # Models routinely fan one question out into several *parallel* tool calls with
     # differently worded queries, before any results exist to justify them. That
@@ -672,6 +748,16 @@ async def _perform_search(
         lines.append(f"Scope: {scope_text}")
     if searches:
         lines.append("Queries run on X: " + "; ".join(searches))
+    posts_fetched, users_fetched = _fetch_counts(payload)
+    if posts_fetched is not None or users_fetched is not None:
+        parts = []
+        if posts_fetched is not None:
+            parts.append(f"{posts_fetched} {'post' if posts_fetched == 1 else 'posts'}")
+        if users_fetched is not None:
+            parts.append(
+                f"{users_fetched} {'profile' if users_fetched == 1 else 'profiles'}"
+            )
+        lines.append("Fetched: " + " and ".join(parts))
     lines.append("")
     lines.append(text or "(The model returned citations but no summary text.)")
 
@@ -707,11 +793,11 @@ class Tools:
             description="Required — the tool does nothing until this is set. Create a key at https://console.x.ai. Falls back to an XAI_API_KEY environment variable on the Open WebUI server. Every other valve below can be left alone.",
         )
         BASE_URL: str = Field(
-            default="https://api.x.ai/v1",
-            description="xAI API base URL.",
+            default="https://api.grok.com/v1",
+            description="Grok API base URL. https://api.x.ai/v1 remains supported.",
         )
         MODEL: str = Field(
-            default="grok-4.5",
+            default="grok-4.7",
             description="Model used to run the search. Must be a Grok model that supports the server-side x_search tool.",
         )
         INSTRUCTIONS: str = Field(
@@ -733,6 +819,10 @@ class Tools:
         MAX_OUTPUT_TOKENS: int = Field(
             default=0,
             description="Cap on the search model's output tokens. 0 leaves it to the API.",
+        )
+        MAX_TURNS: int = Field(
+            default=0,
+            description="Cap on how many search rounds the Grok agent may run. 0 leaves it to the API. Lower values cost less.",
         )
         TIMEOUT_SECONDS: int = Field(
             default=180,
@@ -762,7 +852,7 @@ class Tools:
         )
         EXTRA_TOOL_PARAMS: str = Field(
             default="",
-            description='Optional JSON object merged into the x_search tool config, for parameters this tool does not expose yet, e.g. {"max_search_results": 30}.',
+            description='Optional JSON object merged into the x_search tool config, for parameters this tool does not expose yet.',
         )
         EMIT_STATUS: bool = Field(
             default=True,
@@ -829,10 +919,10 @@ class Tools:
         general web search for anything about X, Twitter, tweets, or "what people are
         saying".
 
-        :param query: The question to research, phrased as you would to a person, e.g. "how are developers reacting to the Grok 4.5 launch, and what are the main criticisms?".
+        :param query: The question to research, phrased as you would to a person, e.g. "how are developers reacting to the Grok 4.7 launch, and what are the main criticisms?".
         :param days: Restrict to the last N days, counting today, for "latest" / "today" / "this week" questions. It works the dates out for you, so you do not need to know today's date. Leave as 0 for no recency limit.
-        :param from_date: Optional earliest post date, ISO8601 YYYY-MM-DD, for a specific historical window. Overrides days.
-        :param to_date: Optional latest post date, ISO8601 YYYY-MM-DD. Overrides days.
+        :param from_date: Optional earliest post date, ISO8601 YYYY-MM-DD, inclusive. Overrides days.
+        :param to_date: Optional latest post date, ISO8601 YYYY-MM-DD, inclusive. Overrides days.
         :param allowed_handles: Optional comma separated X handles to search within, max 20, e.g. "elonmusk, xai". Cannot be combined with excluded_handles.
         :param excluded_handles: Optional comma separated X handles to leave out, max 20. Cannot be combined with allowed_handles.
         """

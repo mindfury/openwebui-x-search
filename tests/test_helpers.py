@@ -90,6 +90,13 @@ class TestDates:
     def test_empty_is_not_an_error(self):
         assert x_search._validate_date("", "to_date") == ("", None)
 
+    def test_inclusive_end_becomes_the_next_day(self):
+        assert x_search._exclusive_end_date("2026-01-05") == "2026-01-06"
+        assert x_search._exclusive_end_date("2026-01-31") == "2026-02-01"
+        assert x_search._exclusive_end_date("2024-02-29") == "2024-03-01"
+        assert x_search._exclusive_end_date("2026-12-31") == "2027-01-01"
+        assert x_search._exclusive_end_date("") == ""
+
 
 class TestSourceName:
     @pytest.mark.parametrize(
@@ -103,7 +110,7 @@ class TestSourceName:
             ("https://x.com/i/status/1975607901571199086", "X post"),
             ("https://x.com/i/user/1912644073896206336", "X profile"),
             ("https://x.ai/news", "x.ai"),
-            ("https://docs.x.ai/developers/release-notes", "docs.x.ai"),
+            ("https://docs.grok.com/developers/release-notes", "docs.grok.com"),
             # Other reserved paths are no more a handle than '/i/' is.
             ("https://x.com/search?q=grok", "X profile"),
             ("https://x.com/home", "X profile"),
@@ -291,6 +298,35 @@ class TestExtractSearches:
             ]
         }
         assert x_search._extract_searches(payload) == ["same"]
+
+    def test_reads_custom_tool_call_items(self):
+        """Current docs describe each internal call as a named custom_tool_call."""
+        payload = {
+            "output": [
+                {
+                    "type": "custom_tool_call",
+                    "name": "x_keyword_search",
+                    "input": '{"query": "grok launch"}',
+                },
+                {
+                    "type": "custom_tool_call",
+                    "name": "x_semantic_search",
+                    "input": {"query": "developer reaction"},
+                },
+                {
+                    "type": "custom_tool_call",
+                    "name": "x_thread_fetch",
+                    "input": "{}",
+                },
+                {"type": "custom_tool_call", "name": "web_search", "input": '{"query": "nope"}'},
+                {"type": "message", "content": []},
+            ]
+        }
+        assert x_search._extract_searches(payload) == [
+            "grok launch",
+            "developer reaction",
+            "x_thread_fetch",
+        ]
 
 
 class TestResolveMessageId:

@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Open WebUI requires 3.11+.
+        # Released Open WebUI supports 3.11 and 3.12. 3.13 is included because
+        # Open WebUI main added it, ahead of the next release.
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v7
