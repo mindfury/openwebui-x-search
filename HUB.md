@@ -64,9 +64,11 @@ Every other setting has a working default.
 
 - **Each search takes 20-60 seconds.** The agent runs several searches on X before
   answering. This is not a fast keyword lookup.
-- **Each search spends xAI credits**, separately from your chat model.
+- **Each search spends xAI credits**, separately from your chat model. X search is
+  billed per post and profile fetched, plus the search model's tokens.
 - Image and video understanding are off by default. They are the biggest cost and
   latency lever if you turn them on.
+- Date filters include both the start day and the end day.
 
 ### Notes
 
@@ -82,6 +84,8 @@ the wait. Genuine follow-up searches, after the model has read a result, still g
 through. Both thresholds are configurable, and can be switched off.
 
 Requires Open WebUI with Native function calling (the default since v0.10.0).
+Leave Tool Sandbox off: this tool needs `requests` and keeps a short in-memory
+record of searches for the current message.
 
 Source, full documentation, and tests: https://github.com/mindfury/openwebui-x-search
 MIT licensed.

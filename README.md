@@ -28,7 +28,7 @@ is why a call costs seconds and credits rather than milliseconds and nothing.
 2. Open the tool's **gear icon** and set `XAI_API_KEY` — get one at
    [console.x.ai](https://console.x.ai).
 3. Turn it on in a chat with **+**, and ask something like *"what are people on X saying
-   about the Grok 4.5 launch?"*
+   about the Grok 4.7 launch?"*
 
 Every other setting has a working default. Two things to know before you rely on it:
 each search takes **20–60 seconds**, and each one **spends xAI credits** separately from
@@ -85,9 +85,13 @@ A single tool, `search_x`. Only `query` is required.
 |---|---|
 | `query` | The question to research, phrased as you'd put it to a person |
 | `days` | Restrict to the last N days. `0` (default) means no recency limit |
-| `from_date` / `to_date` | Explicit `YYYY-MM-DD` window. Overrides `days` |
+| `from_date` / `to_date` | Explicit inclusive `YYYY-MM-DD` window. Overrides `days` |
 | `allowed_handles` | Only these handles, max 20. Not combinable with exclusions |
 | `excluded_handles` | Leave these out, max 20. Not combinable with `allowed_handles` |
+
+`from_date` and `to_date` are inclusive: a `to_date` of `2026-02-01` includes posts
+from that day. xAI's API treats `to_date` as exclusive, so the tool sends the
+following day on the wire and still reports the dates you asked for.
 
 Handles are accepted as `@name`, `name`, or a profile/post URL. URLs built on a
 reserved X path carry no handle (`x.com/i/status/…`, `x.com/home`) and are rejected
@@ -103,9 +107,11 @@ Worth understanding before you attach this to a busy model:
 - **A call takes 20–60 seconds.** The search agent runs several X searches internally
   before answering. The timeout defaults to 180s.
 - **Each call spends xAI credits**, separately from whatever model you're chatting with.
-  `grok-4.5` is the priciest option; `MODEL` can be pointed elsewhere, though xAI
-  publishes no per-model capability matrix for `x_search` and all their examples use
-  `grok-4.5`.
+  X search is billed at $5 per 1,000 posts fetched and $10 per 1,000 user profiles,
+  plus the search model's tokens. `grok-4.7` is the default; `grok-4.5` and `grok-4.6`
+  are still served at the same token price. `MAX_TURNS` caps how many search rounds
+  the agent may run. The result reports the posts and profiles fetched when the API
+  returns those counts.
 - **Image and video understanding are off by default.** They analyse media attached to
   matched posts, and they are the single biggest cost and latency lever here.
 
@@ -140,13 +146,14 @@ All valves live under the tool's gear icon.
 | Valve | Default | Purpose |
 |---|---|---|
 | `XAI_API_KEY` | env `XAI_API_KEY` | xAI credentials |
-| `BASE_URL` | `https://api.x.ai/v1` | API base |
-| `MODEL` | `grok-4.5` | Must support the `x_search` server-side tool |
+| `BASE_URL` | `https://api.grok.com/v1` | API base. `https://api.x.ai/v1` still works |
+| `MODEL` | `grok-4.7` | Must support the `x_search` server-side tool |
 | `INSTRUCTIONS` | see file | System instructions for the search agent |
 | `DEFAULT_EXCLUDED_HANDLES` | — | Always excluded, unless a call restricts to handles |
 | `ENABLE_IMAGE_UNDERSTANDING` | `false` | Analyse images in posts |
 | `ENABLE_VIDEO_UNDERSTANDING` | `false` | Analyse videos in posts |
 | `MAX_OUTPUT_TOKENS` | `0` | `0` leaves it to the API |
+| `MAX_TURNS` | `0` | Cap on the agent's search rounds; `0` leaves it to the API |
 | `TIMEOUT_SECONDS` | `180` | HTTP timeout |
 | `MAX_SEARCHES_PER_MESSAGE` | `3` | Runaway-loop ceiling; `0` disables |
 | `BATCH_WINDOW_SECONDS` | `2.0` | Fan-out detection window; `0` disables |
@@ -183,6 +190,13 @@ never touches the network.
 - `MAX_OUTPUT_TOKENS` caps the search agent mid-answer rather than shortening it. If
   it's set too low the response comes back truncated, and the tool reports that as an
   error naming the valve — it will not pass it off as "nothing found on X".
+- Open WebUI runs a model's parallel tool calls one after another. The gate relies on
+  that timing.
+- Leave Open WebUI's Tool Sandbox off for this tool. The sandbox cannot import
+  `requests` or `pydantic`, and it starts each call with empty memory, so the call
+  gate cannot see earlier searches in the same message.
+- The current Open WebUI release supports Python 3.11 and 3.12. This suite also runs
+  on 3.13.
 
 ## License
 
